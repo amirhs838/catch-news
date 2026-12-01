@@ -72,17 +72,20 @@ function serialize<T>(fn: () => Promise<T>): Promise<T> {
  * فایل‌های وضعیت نسخه‌دار هستند (نام زمانی) چون بازنویسی فایل هم‌نام روی
  * Vercel Blob به‌خاطر کش CDN قابل اعتماد نیست. جدیدترین فایل بر اساس ترتیب
  * الفباییِ نام (که زمان صفر-پرشده است) خوانده می‌شود.
+ *
+ * نکته: فایل‌های عمومی Blob مستقیماً با fetch خوانده می‌شوند؛ متد get SDK
+ * در نسخه 2.9 با توکن read-write روی URL عمومی پاسخ 404 برمی‌گرداند.
  */
 async function readState(): Promise<BlobState> {
   try {
-    const { list, get } = await import("@vercel/blob");
+    const { list } = await import("@vercel/blob");
     const listing = await list({ prefix: STATE_PREFIX, limit: 1000 });
     const blobs = listing.blobs;
     if (blobs.length === 0) return defaultState();
     const newest = blobs[blobs.length - 1];
-    const res = await get(newest.url, { access: "public" });
-    if (!res || !res.body) return defaultState();
-    const text = await new Response(res.body).text();
+    const res = await fetch(newest.url, { cache: "no-store" });
+    if (!res.ok) return defaultState();
+    const text = await res.text();
     if (!text.trim()) return defaultState();
     return normalizeState(JSON.parse(text));
   } catch (err) {
