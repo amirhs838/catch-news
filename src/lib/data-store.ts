@@ -98,6 +98,31 @@ function normalizeSourceRecord(raw: unknown): SourceRecord | null {
   };
 }
 
+/** تبدیل رکوردهای خبر از JSON (تاریخ‌های رشته‌ای) به رکورد با Date */
+function normalizeNewsRecord(raw: unknown): NewsItemRecord | null {
+  if (!raw || typeof raw !== "object") return null;
+  const r = raw as Partial<NewsItemRecord>;
+  if (!r.guid || typeof r.guid !== "string" || !r.title || typeof r.title !== "string") {
+    return null;
+  }
+  return {
+    id: typeof r.id === "string" ? r.id : crypto.randomUUID(),
+    guid: r.guid,
+    source: typeof r.source === "string" ? r.source : "unknown",
+    sourceName: typeof r.sourceName === "string" ? r.sourceName : undefined,
+    title: r.title,
+    summary: r.summary ?? null,
+    link: typeof r.link === "string" ? r.link : "",
+    imageUrl: r.imageUrl ?? null,
+    category: r.category ?? null,
+    publishedAt: r.publishedAt ? new Date(r.publishedAt) : null,
+    keywords: typeof r.keywords === "string" ? r.keywords : "",
+    sent: r.sent === true,
+    sentAt: r.sentAt ? new Date(r.sentAt) : null,
+    createdAt: r.createdAt ? new Date(r.createdAt) : new Date(),
+  };
+}
+
 function normalizeState(raw: unknown): BlobState {
   if (!raw || typeof raw !== "object") return defaultState();
   const s = raw as Partial<BlobState>;
@@ -121,7 +146,9 @@ function normalizeState(raw: unknown): BlobState {
     version: 2,
     settings,
     sources,
-    news: news.filter((n) => n && typeof n.guid === "string"),
+    news: news
+      .map(normalizeNewsRecord)
+      .filter((n): n is NewsItemRecord => n !== null),
   };
 }
 
