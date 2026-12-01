@@ -1,43 +1,25 @@
 import { NextRequest, NextResponse } from "next/server";
-import { db } from "@/lib/db";
+import { dataStore } from "@/lib/data-store";
 import { serializeNewsItem } from "@/lib/telegram";
 
 export async function GET(req: NextRequest) {
   try {
     const { searchParams } = new URL(req.url);
     const status = searchParams.get("status") ?? "all";
-    const source = searchParams.get("source") ?? "all";
     const q = (searchParams.get("q") ?? "").trim();
     const limit = Math.min(
       Math.max(parseInt(searchParams.get("limit") ?? "100", 10) || 100, 1),
       200,
     );
 
-    const where: {
-      sent?: boolean;
-      source?: string;
-      OR?: { title: { contains: string } }[] | { keywords: { contains: string } }[];
-    } = {};
+    const validStatus =
+      status === "unsent" || status === "sent" ? status : "all";
 
-    if (status === "unsent") where.sent = false;
-    if (status === "sent") where.sent = true;
-    if (["isna", "irna", "shana"].includes(source)) where.source = source;
+    const items = await dataStore.listNews({ status: validStatus, limit });
 
-    if (q) {
-      // جستجوی ساده در عنوان؛ در صورت خالی بودن نتیجه، کلیدواژه‌ها هم بررسی می‌شوند
-      where.OR = [{ title: { contains: q } }];
-    }
-
-    const items = await db.newsItem.findMany({
-      where,
-      orderBy: [{ publishedAt: "desc" }, { createdAt: "desc" }],
-      take: limit,
-    });
-
-    const [total, unsent] = await Promise.all([
-      db.newsItem.count(),
-      db.newsItem.count({ where: { sent: false } }),
-    ]);
+    const counts = await dataStore.getNewsCounts();
+    const total = counts.total;
+    const unsent = counts.unsent;
 
     let dtos = items.map(serializeNewsItem);
     if (q) {
@@ -63,7 +45,7 @@ export async function GET(req: NextRequest) {
 
 export async function DELETE() {
   try {
-    await db.newsItem.deleteMany({});
+    await dataStore.clearNews();
     return NextResponse.json({ ok: true });
   } catch (err) {
     console.error("DELETE /api/news failed:", err);

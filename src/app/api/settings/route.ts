@@ -1,16 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
-import { db } from "@/lib/db";
+import { dataStore } from "@/lib/data-store";
 import { ALL_SOURCES, SettingsDTO, SourceId } from "@/lib/types";
 
-const SETTINGS_ID = "singleton";
 const MAX_KEYWORDS = 20;
 const MAX_KEYWORD_LENGTH = 60;
-
-async function getOrCreateSettings() {
-  const existing = await db.settings.findUnique({ where: { id: SETTINGS_ID } });
-  if (existing) return existing;
-  return db.settings.create({ data: { id: SETTINGS_ID } });
-}
 
 function toSettingsDTO(s: {
   keywords: string;
@@ -51,7 +44,7 @@ function toSettingsDTO(s: {
 
 export async function GET() {
   try {
-    const s = await getOrCreateSettings();
+    const s = await dataStore.getSettings();
     return NextResponse.json(toSettingsDTO(s));
   } catch (err) {
     console.error("GET /api/settings failed:", err);
@@ -72,7 +65,7 @@ export async function PUT(req: NextRequest) {
       autoSend?: unknown;
     };
 
-    const data: {
+    const patch: {
       keywords?: string;
       sources?: string;
       telegramToken?: string | null;
@@ -95,7 +88,7 @@ export async function PUT(req: NextRequest) {
         if (!cleaned.includes(k)) cleaned.push(k);
         if (cleaned.length >= MAX_KEYWORDS) break;
       }
-      data.keywords = JSON.stringify(cleaned);
+      patch.keywords = JSON.stringify(cleaned);
     }
 
     if (body.sources !== undefined) {
@@ -115,34 +108,29 @@ export async function PUT(req: NextRequest) {
           { status: 400 },
         );
       }
-      data.sources = JSON.stringify(sources);
+      patch.sources = JSON.stringify(sources);
     }
 
     // توکن: undefined یعنی بدون تغییر، رشته خالی یعنی حذف
     if (body.telegramToken !== undefined) {
       if (typeof body.telegramToken === "string") {
         const t = body.telegramToken.trim();
-        data.telegramToken = t.length > 0 ? t : null;
+        patch.telegramToken = t.length > 0 ? t : null;
       }
     }
 
     if (body.telegramChatId !== undefined) {
       if (typeof body.telegramChatId === "string") {
         const c = body.telegramChatId.trim();
-        data.telegramChatId = c.length > 0 ? c : null;
+        patch.telegramChatId = c.length > 0 ? c : null;
       }
     }
 
     if (body.autoSend !== undefined) {
-      data.autoSend = Boolean(body.autoSend);
+      patch.autoSend = Boolean(body.autoSend);
     }
 
-    await getOrCreateSettings();
-    const updated = await db.settings.update({
-      where: { id: SETTINGS_ID },
-      data,
-    });
-
+    const updated = await dataStore.updateSettings(patch);
     return NextResponse.json(toSettingsDTO(updated));
   } catch (err) {
     console.error("PUT /api/settings failed:", err);

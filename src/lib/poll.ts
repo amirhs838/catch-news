@@ -6,13 +6,12 @@
  * - POST /api/news/fetch  (دکمه داشبورد و بررسی خودکار مرورگر)
  * - POST|GET /api/cron/poll (کرون سروری: Vercel Cron و GitHub Actions)
  */
-import { db } from "@/lib/db";
 import { ALL_SOURCES, FetchResponse, FetchStats, SourceId } from "@/lib/types";
 import { collectSource } from "@/lib/news-sources";
 import { matchKeywords } from "@/lib/fa-text";
 import { buildNewsMessage, sendTelegramMessage } from "@/lib/telegram";
+import { dataStore } from "@/lib/data-store";
 
-const SETTINGS_ID = "singleton";
 const SEND_DELAY_MS = 250;
 const MAX_SENDS_PER_RUN = 25;
 // بودجه زمانی ارسال‌ها؛ باقیمانده در اجرای بعدی کرون ارسال می‌شود
@@ -28,10 +27,7 @@ function parseJsonArray(s: string): string[] {
 }
 
 export async function runPoll(): Promise<FetchResponse> {
-  let settings = await db.settings.findUnique({ where: { id: SETTINGS_ID } });
-  if (!settings) {
-    settings = await db.settings.create({ data: { id: SETTINGS_ID } });
-  }
+  const settings = await dataStore.getSettings();
 
   const keywords = parseJsonArray(settings.keywords);
   const sources = parseJsonArray(settings.sources).filter((s): s is SourceId =>
@@ -99,68 +95,22 @@ export async function runPoll(): Promise<FetchResponse> {
 
   // حذف مواردی که قبلاً ثبت شده‌اند
   const guids = candidates.map((c) => c.guid);
-  const existing = await db.newsItem.findMany({
-    where: { guid: { in: guids } },
-    select: { guid: true },
-  });
-  const existingSet = new Set(existing.map((e) => e.guid));
-  const fresh = candidates.filter((c) => !existingSet.has(c.guid));
+  const existingSet = await dataStore.getExistingGuids(guids);
+  const fresh = candidates
+    .filter((c) => !existingSet.has(c.guid))
+    .map((c) => ({
+      guid: c.guid,
+      source: c.source,
+      title: c.title,
+      summary: c.summary,
+      link: c.link,
+      imageUrl: c.imageUrl,
+      category: c.category,
+      publishedAt: c.publishedAt,
+      keywords: c.matched.join(","),
+    }));
 
-  const newItems: {
-    id: string;
-    source: SourceId;
-    title: string;
-    summary: string | null;
-    link: string;
-    imageUrl: string | null;
-    category: string | null;
-    publishedAt: Date | null;
-    matched: string[];
-    sent: boolean;
-    createdAt: Date;
-  }[] = [];
-
-  for (const c of fresh) {
-    try {
-      const created = await db.newsItem.create({
-        data: {
-          guid: c.guid,
-          source: c.source,
-          title: c.title,
-          summary: c.summary,
-          link: c.link,
-          imageUrl: c.imageUrl,
-          category: c.category,
-          publishedAt: c.publishedAt,
-          keywords: c.matched.join(","),
-        },
-      });
-      newItems.push({
-        id: created.id,
-        source: c.source,
-        title: created.title,
-        summary: created.summary,
-        link: created.link,
-        imageUrl: created.imageUrl,
-        category: created.category,
-        publishedAt: created.publishedAt,
-        matched: c.matched,
-        sent: false,
-        createdAt: created.createdAt,
-      });
-    } catch (err) {
-      // P2002: رکورد تکراری (اجرای همزمان کرون و داشبورد)
-      if (
-        err &&
-        typeof err === "object" &&
-        "code" in err &&
-        (err as { code?: string }).code === "P2002"
-      ) {
-        continue;
-      }
-      throw err;
-    }
-  }
+  const newItems = await dataStore.addNewsItems(fresh);
 
   for (const stat of stats) {
     stat.added = newItems.filter((n) => n.source === stat.source).length;
@@ -173,14 +123,15 @@ export async function runPoll(): Promise<FetchResponse> {
     failed: 0,
   };
 
-  if (
+  const hasTelegram =
     settings.autoSend &&
     newItems.length > 0 &&
     settings.telegramToken &&
-    settings.telegramChatId
-  ) {
-    const token = settings.telegramToken;
-    const chatId = settings.telegramChatId;
+    settings.telegramChatId;
+
+  if (hasTelegram) {
+    const token = settings.telegramToken as string;
+    const chatId = settings.telegramChatId as string;
     const startedAt = Date.now();
     const sentIds: string[] = [];
     let telegramError: string | undefined;
@@ -190,12 +141,16 @@ export async function runPoll(): Promise<FetchResponse> {
       if (attempted >= MAX_SENDS_PER_RUN) break;
       if (Date.now() - startedAt > SEND_BUDGET_MS) break;
 
-      telegram.attempted = ++attempted;
+      attempted++;
+      telegram.attempted = attempted;
       const message = buildNewsMessage({
         title: item.title,
-        source: item.source,
+        source: item.source as SourceId,
         category: item.category,
-        keywords: item.matched,
+        keywords: item.keywords
+          .split(",")
+          .map((k) => k.trim())
+          .filter(Boolean),
         publishedAt: item.publishedAt ? item.publishedAt.toISOString() : null,
         summary: item.summary,
         link: item.link,
@@ -211,12 +166,7 @@ export async function runPoll(): Promise<FetchResponse> {
       await new Promise((r) => setTimeout(r, SEND_DELAY_MS));
     }
 
-    if (sentIds.length > 0) {
-      await db.newsItem.updateMany({
-        where: { id: { in: sentIds } },
-        data: { sent: true, sentAt: new Date() },
-      });
-    }
+    await dataStore.markSent(sentIds);
 
     for (const item of newItems) {
       if (sentIds.includes(item.id)) item.sent = true;
@@ -229,15 +179,18 @@ export async function runPoll(): Promise<FetchResponse> {
     stats,
     newItems: newItems.map((n) => ({
       id: n.id,
-      guid: "",
-      source: n.source,
+      guid: n.guid,
+      source: n.source as SourceId,
       title: n.title,
       summary: n.summary,
       link: n.link,
       imageUrl: n.imageUrl,
       category: n.category,
       publishedAt: n.publishedAt ? n.publishedAt.toISOString() : null,
-      keywords: n.matched,
+      keywords: n.keywords
+        .split(",")
+        .map((k) => k.trim())
+        .filter(Boolean),
       sent: n.sent,
       createdAt: n.createdAt.toISOString(),
     })),

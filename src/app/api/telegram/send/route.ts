@@ -1,10 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
-import { db } from "@/lib/db";
+import { dataStore } from "@/lib/data-store";
 import { SendResponse, SendResultItem } from "@/lib/types";
 import { buildNewsMessage, sendTelegramMessage } from "@/lib/telegram";
 
-const SETTINGS_ID = "singleton";
-const SEND_DELAY_MS = 350;
+const SEND_DELAY_MS = 250;
 
 export async function POST(req: NextRequest) {
   try {
@@ -13,10 +12,8 @@ export async function POST(req: NextRequest) {
       all?: unknown;
     };
 
-    const settings = await db.settings.findUnique({
-      where: { id: SETTINGS_ID },
-    });
-    if (!settings?.telegramToken || !settings.telegramChatId) {
+    const settings = await dataStore.getSettings();
+    if (!settings.telegramToken || !settings.telegramChatId) {
       return NextResponse.json(
         {
           error:
@@ -32,16 +29,9 @@ export async function POST(req: NextRequest) {
     let items;
     if (Array.isArray(body.ids) && body.ids.length > 0) {
       const ids = body.ids.filter((x): x is string => typeof x === "string");
-      items = await db.newsItem.findMany({
-        where: { id: { in: ids } },
-        orderBy: [{ publishedAt: "desc" }, { createdAt: "desc" }],
-      });
+      items = await dataStore.listNews({ ids, limit: 100 });
     } else {
-      items = await db.newsItem.findMany({
-        where: { sent: false },
-        orderBy: [{ publishedAt: "desc" }, { createdAt: "desc" }],
-        take: 50,
-      });
+      items = await dataStore.listNews({ status: "unsent", limit: 50 });
     }
 
     if (items.length === 0) {
@@ -73,12 +63,7 @@ export async function POST(req: NextRequest) {
       await new Promise((r) => setTimeout(r, SEND_DELAY_MS));
     }
 
-    if (sentIds.length > 0) {
-      await db.newsItem.updateMany({
-        where: { id: { in: sentIds } },
-        data: { sent: true, sentAt: new Date() },
-      });
-    }
+    await dataStore.markSent(sentIds);
 
     const res: SendResponse = {
       ok: true,
