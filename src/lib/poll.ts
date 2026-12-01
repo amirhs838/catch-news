@@ -7,7 +7,7 @@
  * - POST|GET /api/cron/poll (کرون سروری: Vercel Cron و GitHub Actions)
  */
 import { ALL_SOURCES, FetchResponse, FetchStats, SourceId } from "@/lib/types";
-import { collectSource } from "@/lib/news-sources";
+import { collectSource, collectCustomSource } from "@/lib/news-sources";
 import { matchKeywords } from "@/lib/fa-text";
 import { buildNewsMessage, sendTelegramMessage } from "@/lib/telegram";
 import { dataStore } from "@/lib/data-store";
@@ -30,23 +30,51 @@ export async function runPoll(): Promise<FetchResponse> {
   const settings = await dataStore.getSettings();
 
   const keywords = parseJsonArray(settings.keywords);
-  const sources = parseJsonArray(settings.sources).filter((s): s is SourceId =>
-    ALL_SOURCES.includes(s as SourceId),
-  );
 
   if (keywords.length === 0) {
     throw new Error("هیچ کلمه کلیدی ثبت نشده است. ابتدا کلمات کلیدی را ذخیره کنید.");
   }
 
+  // منابع فعال از لایه ذخیره‌سازی (پیش‌فرض + سایت‌های دلخواه کاربر)
+  const allSources = await dataStore.listSources();
+  const enabledSources = allSources.filter((s) => s.enabled);
+
+  if (enabledSources.length === 0) {
+    throw new Error("هیچ منبع خبری فعالی وجود ندارد. حداقل یک منبع را فعال کنید.");
+  }
+
+  const sourceNameById = new Map(
+    allSources.map((s) => [s.id, s.name] as const),
+  );
+
   // دریافت همزمان همه منابع فعال
   const results = await Promise.all(
-    sources.map((source) => collectSource(source, keywords)),
+    enabledSources.map((s) =>
+      s.kind === "builtin"
+        ? collectSource(s.id as SourceId, keywords)
+        : collectCustomSource({ id: s.id, url: s.url, feedUrl: s.feedUrl }),
+    ),
   );
+
+  // اگر در طول دریافت فید RSS جدیدی برای منبع دلخواه پیدا شد، ذخیره می‌کنیم
+  void Promise.all(
+    results.map((r, i) => {
+      const resolved = r.resolvedFeedUrl;
+      if (!resolved) return Promise.resolve();
+      const row = enabledSources[i];
+      if (row.kind === "custom" && row.feedUrl !== resolved) {
+        return dataStore
+          .updateSource(row.id, { feedUrl: resolved })
+          .catch(() => undefined);
+      }
+      return Promise.resolve();
+    }),
+  ).catch(() => undefined);
 
   const stats: FetchStats[] = [];
   const candidates: {
     guid: string;
-    source: SourceId;
+    source: string;
     title: string;
     summary: string | null;
     link: string;
@@ -101,6 +129,8 @@ export async function runPoll(): Promise<FetchResponse> {
     .map((c) => ({
       guid: c.guid,
       source: c.source,
+      sourceName:
+        sourceNameById.get(c.source) ?? c.source,
       title: c.title,
       summary: c.summary,
       link: c.link,
@@ -146,6 +176,7 @@ export async function runPoll(): Promise<FetchResponse> {
       const message = buildNewsMessage({
         title: item.title,
         source: item.source as SourceId,
+        sourceName: sourceNameById.get(item.source) ?? null,
         category: item.category,
         keywords: item.keywords
           .split(",")
@@ -180,7 +211,8 @@ export async function runPoll(): Promise<FetchResponse> {
     newItems: newItems.map((n) => ({
       id: n.id,
       guid: n.guid,
-      source: n.source as SourceId,
+      source: n.source,
+      sourceName: sourceNameById.get(n.source) ?? n.source,
       title: n.title,
       summary: n.summary,
       link: n.link,

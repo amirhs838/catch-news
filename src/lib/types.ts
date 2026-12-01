@@ -2,12 +2,25 @@
  * انواع مشترک بین کلاینت و سرور
  */
 
+/** شناسه منابع پیش‌فرض */
 export type SourceId = "isna" | "irna" | "shana";
+
+export type SourceKind = "builtin" | "custom";
+
+export interface SourceDTO {
+  id: string;
+  name: string;
+  url: string;
+  feedUrl: string;
+  kind: SourceKind;
+  enabled: boolean;
+}
 
 export interface NewsItemDTO {
   id: string;
   guid: string;
-  source: SourceId;
+  source: string;
+  sourceName: string;
   title: string;
   summary: string | null;
   link: string;
@@ -21,7 +34,6 @@ export interface NewsItemDTO {
 
 export interface SettingsDTO {
   keywords: string[];
-  sources: SourceId[];
   telegramChatId: string | null;
   hasToken: boolean;
   tokenHint: string | null;
@@ -29,7 +41,7 @@ export interface SettingsDTO {
 }
 
 export interface FetchStats {
-  source: SourceId;
+  source: string;
   fetched: number;
   matched: number;
   added: number;
@@ -76,4 +88,26 @@ export const SOURCE_META: Record<
   },
 };
 
+/** ظاهر پیش‌فرض بَج برای سایت‌های دلخواه کاربر */
+export const CUSTOM_SOURCE_BADGE_CLASS =
+  "bg-purple-100 text-purple-800 border-purple-200 dark:bg-purple-950 dark:text-purple-300 dark:border-purple-800";
+
 export const ALL_SOURCES: SourceId[] = ["isna", "irna", "shana"];
+
+export function toSourceDTO(r: {
+  id: string;
+  name: string;
+  url: string;
+  feedUrl: string;
+  kind: string;
+  enabled: boolean;
+}): SourceDTO {
+  return {
+    id: r.id,
+    name: r.name,
+    url: r.url,
+    feedUrl: r.feedUrl,
+    kind: r.kind === "builtin" ? "builtin" : "custom",
+    enabled: r.enabled,
+  };
+}

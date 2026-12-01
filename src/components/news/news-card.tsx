@@ -11,7 +11,7 @@ import {
   Clock,
   Tag,
 } from "lucide-react";
-import { NewsItemDTO, SOURCE_META } from "@/lib/types";
+import { NewsItemDTO, SOURCE_META, CUSTOM_SOURCE_BADGE_CLASS, SourceId } from "@/lib/types";
 
 interface NewsCardProps {
   item: NewsItemDTO;
@@ -38,7 +38,11 @@ export const NewsCard = memo(function NewsCard({
   onSend,
   sending,
 }: NewsCardProps) {
-  const meta = SOURCE_META[item.source];
+  const meta =
+    SOURCE_META[item.source as SourceId] ?? {
+      name: item.sourceName || item.source,
+      badgeClass: CUSTOM_SOURCE_BADGE_CLASS,
+    };
   const dateStr = formatFaDateTime(item.publishedAt);
 
   return (

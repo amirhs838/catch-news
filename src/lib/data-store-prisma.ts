@@ -6,9 +6,12 @@ import { PrismaClient } from "@prisma/client";
 import type {
   DataBackend,
   NewNewsItemInput,
+  NewSourceInput,
   NewsItemRecord,
   SettingsRecord,
-} from "@/lib/data-store";
+  SourceRecord,
+} from "@/lib/data-store-types";
+import { BUILTIN_SOURCES } from "@/lib/builtin-sources";
 
 const globalForPrisma = globalThis as unknown as {
   prisma: PrismaClient | undefined;
@@ -23,6 +26,26 @@ const prisma =
 if (process.env.NODE_ENV !== "production") globalForPrisma.prisma = prisma;
 
 const SETTINGS_ID = "singleton";
+
+function toSourceRecord(r: {
+  id: string;
+  name: string;
+  url: string;
+  feedUrl: string;
+  kind: string;
+  enabled: boolean;
+  createdAt: Date;
+}): SourceRecord {
+  return {
+    id: r.id,
+    name: r.name,
+    url: r.url,
+    feedUrl: r.feedUrl,
+    kind: r.kind === "builtin" ? "builtin" : "custom",
+    enabled: r.enabled,
+    createdAt: r.createdAt,
+  };
+}
 
 export const prismaBackend: DataBackend = {
   async getSettings(): Promise<SettingsRecord> {
@@ -57,6 +80,97 @@ export const prismaBackend: DataBackend = {
       telegramChatId: s.telegramChatId,
       autoSend: s.autoSend,
     };
+  },
+
+  async listSources(): Promise<SourceRecord[]> {
+    let rows = await prisma.source.findMany({ orderBy: [{ createdAt: "asc" }] });
+
+    // seed منابع پیش‌فرض در اولین اجرا؛ فعال‌بودن از تنظیمات قدیمی خوانده می‌شود
+    if (rows.length === 0) {
+      const s = await this.getSettings();
+      let enabledIds: string[] = [];
+      try {
+        const parsed = JSON.parse(s.sources);
+        if (Array.isArray(parsed)) {
+          enabledIds = parsed.filter((x) => typeof x === "string");
+        }
+      } catch {
+        enabledIds = [];
+      }
+      for (const b of BUILTIN_SOURCES) {
+        await prisma.source.upsert({
+          where: { id: b.id },
+          update: {},
+          create: {
+            id: b.id,
+            name: b.name,
+            url: b.url,
+            feedUrl: b.feedUrl,
+            kind: "builtin",
+            enabled: enabledIds.length === 0 ? true : enabledIds.includes(b.id),
+          },
+        });
+      }
+      rows = await prisma.source.findMany({ orderBy: [{ createdAt: "asc" }] });
+    }
+
+    return rows
+      .map(toSourceRecord)
+      .sort((a, b) => {
+        if (a.kind !== b.kind) return a.kind === "builtin" ? -1 : 1;
+        return a.createdAt.getTime() - b.createdAt.getTime();
+      });
+  },
+
+  async addSource(input: NewSourceInput): Promise<SourceRecord> {
+    const row = await prisma.source.create({
+      data: {
+        id: input.id,
+        name: input.name,
+        url: input.url,
+        feedUrl: input.feedUrl,
+        kind: input.kind,
+        enabled: input.enabled ?? true,
+      },
+    });
+    return toSourceRecord(row);
+  },
+
+  async updateSource(
+    id: string,
+    patch: Partial<Pick<SourceRecord, "enabled" | "feedUrl">>,
+  ): Promise<SourceRecord | null> {
+    try {
+      const row = await prisma.source.update({ where: { id }, data: patch });
+      return toSourceRecord(row);
+    } catch (err) {
+      if (
+        err &&
+        typeof err === "object" &&
+        "code" in err &&
+        (err as { code?: string }).code === "P2025"
+      ) {
+        return null;
+      }
+      throw err;
+    }
+  },
+
+  async deleteSource(id: string): Promise<boolean> {
+    try {
+      await prisma.source.delete({ where: { id } });
+      return true;
+    } catch (err) {
+      if (
+        err &&
+        typeof err === "object" &&
+        "code" in err &&
+        (err as { code?: string }).code === "P2025"
+      ) {
+        return false;
+      }
+      throw err;
+    }
   },
 
   async listNews(opts?: {

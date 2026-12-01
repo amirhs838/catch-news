@@ -47,10 +47,15 @@ export async function POST(req: NextRequest) {
     const results: SendResultItem[] = [];
     const sentIds: string[] = [];
 
+    // نام منبع‌ها برای پیام تلگرام (شامل سایت‌های دلخواه)
+    const sources = await dataStore.listSources();
+    const nameById = new Map(sources.map((s) => [s.id, s.name] as const));
+
     for (const item of items) {
       const message = buildNewsMessage({
         title: item.title,
         source: item.source as "isna" | "irna" | "shana",
+        sourceName: nameById.get(item.source) ?? null,
         category: item.category,
         keywords: item.keywords.split(",").map((k) => k.trim()).filter(Boolean),
         publishedAt: item.publishedAt ? item.publishedAt.toISOString() : null,

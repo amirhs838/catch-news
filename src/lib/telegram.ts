@@ -31,6 +31,8 @@ const SUMMARY_MAX_CHARS = 400;
 export function buildNewsMessage(item: {
   title: string;
   source: SourceId;
+  /** نام منبع برای سایت‌های دلخواه که در SOURCE_NAMES نیستند */
+  sourceName?: string | null;
   category?: string | null;
   keywords: string[];
   publishedAt?: string | null;
@@ -41,7 +43,9 @@ export function buildNewsMessage(item: {
   parts.push(`<b>${escapeHtml(item.title)}</b>`);
   parts.push("");
 
-  const metaLines: string[] = [`منبع: ${SOURCE_NAMES[item.source] ?? item.source}`];
+  const sourceName =
+    item.sourceName ?? SOURCE_NAMES[item.source] ?? item.source;
+  const metaLines: string[] = [`منبع: ${escapeHtml(sourceName)}`];
   if (item.category) metaLines.push(`دسته‌بندی: ${escapeHtml(item.category)}`);
   if (item.keywords.length > 0) {
     metaLines.push(`کلیدواژه‌ها: ${item.keywords.map(escapeHtml).join("، ")}`);
@@ -112,24 +116,30 @@ export async function sendTelegramMessage(
   }
 }
 
-export function serializeNewsItem(item: {
-  id: string;
-  guid: string;
-  source: string;
-  title: string;
-  summary: string | null;
-  link: string;
-  imageUrl: string | null;
-  category: string | null;
-  publishedAt: Date | null;
-  keywords: string;
-  sent: boolean;
-  createdAt: Date;
-}): NewsItemDTO {
+export function serializeNewsItem(
+  item: {
+    id: string;
+    guid: string;
+    source: string;
+    title: string;
+    summary: string | null;
+    link: string;
+    imageUrl: string | null;
+    category: string | null;
+    publishedAt: Date | null;
+    keywords: string;
+    sent: boolean;
+    createdAt: Date;
+  },
+  sourceName?: string,
+): NewsItemDTO {
+  const resolvedName =
+    sourceName ?? SOURCE_NAMES[item.source as SourceId] ?? item.source;
   return {
     id: item.id,
     guid: item.guid,
-    source: item.source as SourceId,
+    source: item.source,
+    sourceName: resolvedName,
     title: item.title,
     summary: item.summary,
     link: item.link,

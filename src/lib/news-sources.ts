@@ -1,8 +1,8 @@
 /**
- * لایه دریافت اخبار از خبرگزاری‌های ایسنا، ایرنا و شانا
+ * لایه دریافت اخبار از خبرگزاری‌ها:
  *
- * - ایسنا و ایرنا: RSS صفحه اصلی (جستجوی وب‌سایت آن‌ها پشت Cloudflare است)
- * - شانا: RSS صفحه اصلی + جستجوی مستقیم هر کلمه کلیدی در سایت
+ * - منابع پیش‌فرض: ایسنا، ایرنا (RSS) و شانا (RSS + جستجوی مستقیم)
+ * - سایت‌های دلخواه کاربر: تشخیص خودکار فید RSS و در غیر این صورت اسکرپ صفحه
  */
 import { XMLParser } from "fast-xml-parser";
 import * as cheerio from "cheerio";
@@ -215,9 +215,11 @@ function dedupe(items: RawNewsItem[]): RawNewsItem[] {
 }
 
 export interface SourceFetchResult {
-  source: SourceId;
+  source: string;
   items: RawNewsItem[];
   error: string | null;
+  /** اگر در طول دریافت، فید RSS بهتری پیدا شد اینجا برگردانده می‌شود */
+  resolvedFeedUrl?: string | null;
 }
 
 /**
@@ -241,9 +243,243 @@ export async function collectSource(
       }
     }
 
-    return { source, items: dedupe(rssItems), error: null };
+    return { source, items: dedupe(rssItems), error: null, resolvedFeedUrl: null };
   } catch (err) {
     const msg = err instanceof Error ? err.message : "خطای ناشناخته";
-    return { source, items: [], error: msg };
+    return { source, items: [], error: msg, resolvedFeedUrl: null };
   }
+}
+
+/* ------------------------------------------------------------------ */
+/* منابع دلخواه کاربر                                                  */
+/* ------------------------------------------------------------------ */
+
+const COMMON_FEED_SUFFIXES = ["/rss", "/feed", "/rss.xml"];
+const RSS_PROBE_TIMEOUT_MS = 6000;
+
+/** تلاش برای تجزیه آدرس به‌عنوان RSS؛ در موفقیت فهرست اخبار برمی‌گرداند */
+async function tryRss(url: string): Promise<RawNewsItem[] | null> {
+  try {
+    const { ok, text } = await httpGet(url, RSS_PROBE_TIMEOUT_MS);
+    if (!ok) return null;
+    const items = parseRss(text, url);
+    return items.length > 0 ? items : null;
+  } catch {
+    return null;
+  }
+}
+
+export interface FeedResolution {
+  feedUrl: string;
+  mode: "rss" | "scrape";
+}
+
+/**
+ * تشخیص فید RSS یک سایت:
+ * ۱) خود آدرس مستقیماً RSS است؟
+ * ۲) تگ <link rel="alternate" type="application/rss+xml"> در HTML؟
+ * ۳) مسیرهای رایج مثل /rss و /feed و /rss.xml؟
+ */
+export async function resolveFeed(rawUrl: string): Promise<FeedResolution> {
+  const base = rawUrl.trim().replace(/\/+$/, "");
+
+  // ۱) خود آدرس
+  if (await tryRss(base)) return { feedUrl: base, mode: "rss" };
+
+  // ۲) link rel=alternate در HTML صفحه
+  try {
+    const { ok, text } = await httpGet(base, RSS_PROBE_TIMEOUT_MS);
+    if (ok) {
+      const tags = text.match(/<link[^>]+>/gi) ?? [];
+      let tried = 0;
+      for (const tag of tags) {
+        if (tried >= 2) break;
+        if (!/rel=["']?alternate/i.test(tag)) continue;
+        if (!/type=["']?application\/(rss|atom)\+xml/i.test(tag)) continue;
+        const href = tag.match(/href=["']([^"']+)["']/i)?.[1];
+        if (!href) continue;
+        tried++;
+        const abs = toAbsolute(href, base);
+        if (await tryRss(abs)) return { feedUrl: abs, mode: "rss" };
+      }
+    }
+  } catch {
+    /* ادامه با مسیرهای رایج */
+  }
+
+  // ۳) مسیرهای رایج
+  for (const suffix of COMMON_FEED_SUFFIXES) {
+    if (await tryRss(base + suffix)) {
+      return { feedUrl: base + suffix, mode: "rss" };
+    }
+  }
+
+  return { feedUrl: "", mode: "scrape" };
+}
+
+/** مسیرهایی که لینکشان خبر نیست (ناوبری سایت) */
+const NON_ARTICLE_PATH_RE =
+  /\/(tag|tags|category|categories|author|user|users|page|pages|search|contact|about|archive|rss|feed|feeds|login|register|signup|advert|ads|static|assets|comment)(\/|$)|\.(png|jpe?g|gif|svg|webp|pdf|xml|css|js|ico)$/i;
+
+/**
+ * اسکرپ عمومی صفحه اصلی یک سایت خبری:
+ * - اول الگوی سیستم «صبا» (li.news) که در بسیاری از سایت‌های ایرانی رایج است
+ * - سپس الگوی عمومی: لینک تیترها داخل article/h2/h3
+ */
+export async function scrapeGenericNews(url: string): Promise<RawNewsItem[]> {
+  let html = "";
+  try {
+    const { ok, text } = await httpGet(url, SEARCH_TIMEOUT_MS);
+    if (!ok) return [];
+    html = text;
+  } catch {
+    return [];
+  }
+
+  let origin = url;
+  try {
+    origin = new URL(url).origin;
+  } catch {
+    /* نگه داشتن url */
+  }
+
+  const $ = cheerio.load(html);
+  const out: RawNewsItem[] = [];
+  const seen = new Set<string>();
+
+  // الگوی صبا
+  $("li.news").each((_, el) => {
+    if (out.length >= 40) return;
+    const anchor = $(el).find("h3 a").first();
+    const href = anchor.attr("href") ?? "";
+    const title = cleanText(anchor.text());
+    if (!href || !title) return;
+    const link = toAbsolute(href, origin);
+    if (seen.has(link)) return;
+    seen.add(link);
+    const summary = cleanText($(el).find("div.desc p").first().text());
+    const imgEl = $(el).find("figure img").first();
+    const img = imgEl.attr("src") ?? imgEl.attr("data-src") ?? null;
+    out.push({
+      guid: deriveGuid(link),
+      title,
+      summary: summary || null,
+      link,
+      imageUrl: img ? toAbsolute(img, origin) : null,
+      category: null,
+      publishedAt: null,
+    });
+  });
+
+  if (out.length > 0) return out;
+
+  // الگوی عمومی
+  const anchors = $("article a[href], h2 a[href], h3 a[href]").toArray();
+  for (const el of anchors) {
+    if (out.length >= 30) break;
+    const $a = $(el);
+    const href = $a.attr("href") ?? "";
+    const title = cleanText($a.text()) || cleanText($a.attr("title"));
+    if (!href || !title || title.length < 10) continue;
+
+    const link = toAbsolute(href, origin);
+    try {
+      const u = new URL(link);
+      if (u.hostname !== new URL(origin).hostname) continue; // فقط همان دامنه
+      if (NON_ARTICLE_PATH_RE.test(u.pathname)) continue;
+      if (u.pathname === "/" || u.pathname.length < 2) continue;
+    } catch {
+      continue;
+    }
+    if (seen.has(link)) continue;
+
+    const container = $a.closest("article, li, div");
+    const summary = cleanText(container.find("p").first().text());
+    const imgEl = container.find("img").first();
+    let img = imgEl.attr("src") ?? imgEl.attr("data-src") ?? null;
+    if (img && (img.startsWith("data:") || img.includes(".svg"))) img = null;
+
+    const timeAttr =
+      container.find("time[datetime]").first().attr("datetime") ?? null;
+    let publishedAt: Date | null = null;
+    if (timeAttr) {
+      const d = new Date(timeAttr);
+      if (!Number.isNaN(d.getTime())) publishedAt = d;
+    }
+
+    seen.add(link);
+    out.push({
+      guid: deriveGuid(link),
+      title,
+      summary: summary && summary !== title ? summary : null,
+      link,
+      imageUrl: img ? toAbsolute(img, origin) : null,
+      category: null,
+      publishedAt,
+    });
+  }
+
+  return out;
+}
+
+/**
+ * دریافت اخبار از یک سایت دلخواه کاربر:
+ * فید شناخته‌شده → خود آدرس → مسیرهای رایج → اسکرپ صفحه
+ */
+export async function collectCustomSource(source: {
+  id: string;
+  url: string;
+  feedUrl?: string;
+}): Promise<SourceFetchResult> {
+  const base = source.url.trim().replace(/\/+$/, "");
+
+  const candidates: string[] = [];
+  if (source.feedUrl) candidates.push(source.feedUrl);
+  candidates.push(base);
+  for (const s of COMMON_FEED_SUFFIXES) candidates.push(base + s);
+
+  let lastError: string | null = null;
+  const seen = new Set<string>();
+
+  for (const url of candidates) {
+    if (seen.has(url)) continue;
+    seen.add(url);
+    if (seen.size > 5) break;
+    try {
+      const { ok, status, text } = await httpGet(url, RSS_PROBE_TIMEOUT_MS);
+      if (!ok) {
+        lastError = `دریافت فید با خطا مواجه شد (کد ${status})`;
+        continue;
+      }
+      const items = parseRss(text, url);
+      if (items.length > 0) {
+        return {
+          source: source.id,
+          items: dedupe(items).slice(0, 50),
+          error: null,
+          resolvedFeedUrl: url,
+        };
+      }
+    } catch (err) {
+      lastError = err instanceof Error ? err.message : "خطای ناشناخته";
+    }
+  }
+
+  // اسکرپ HTML صفحه اصلی
+  const scraped = await scrapeGenericNews(base);
+  if (scraped.length > 0) {
+    return {
+      source: source.id,
+      items: scraped.slice(0, 40),
+      error: null,
+      resolvedFeedUrl: null,
+    };
+  }
+
+  return {
+    source: source.id,
+    items: [],
+    error: lastError ?? "هیچ خبری از این سایت استخراج نشد",
+    resolvedFeedUrl: null,
+  };
 }

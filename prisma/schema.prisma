@@ -21,12 +21,26 @@ model Settings {
   updatedAt      DateTime @updatedAt
 }
 
+// منابع خبری: سه منبع پیش‌فرض (isna/irna/shana) + سایت‌های دلخواه کاربر
+model Source {
+  id        String   @id
+  name      String
+  url       String   @default("")
+  // اگر فید RSS شناسایی شود اینجا ذخیره می‌شود
+  feedUrl   String   @default("")
+  kind      String   @default("custom") // builtin | custom
+  enabled   Boolean  @default(true)
+  createdAt DateTime @default(now())
+}
+
 // هر خبر منطبق با کلمات کلیدی
 model NewsItem {
   id          String    @id @default(cuid())
   // شناسه یکتای خبر (نوع+شناسه مقاله) برای جلوگیری از ثبت تکراری
   guid        String    @unique
-  source      String // isna | irna | shana
+  source      String // شناسه منبع (isna | irna | shana | c-...)
+  // نام منبع هنگام ثبت خبر (تا بعد از حذف منبع هم درست نمایش داده شود)
+  sourceName  String    @default("")
   title       String
   summary     String?
   link        String

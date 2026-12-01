@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { dataStore } from "@/lib/data-store";
 import { serializeNewsItem } from "@/lib/telegram";
+import { toSourceDTO } from "@/lib/types";
 
 export async function GET(req: NextRequest) {
   try {
@@ -21,7 +22,16 @@ export async function GET(req: NextRequest) {
     const total = counts.total;
     const unsent = counts.unsent;
 
-    let dtos = items.map(serializeNewsItem);
+    // نام منبع‌ها برای نمایش (سایت‌های دلخواه هم پوشش داده می‌شوند)
+    const sources = await dataStore.listSources();
+    const nameById = new Map(sources.map((s) => [s.id, s.name] as const));
+
+    let dtos = items.map((i) =>
+      serializeNewsItem(
+        i,
+        nameById.get(i.source) ?? (i.sourceName || undefined),
+      ),
+    );
     if (q) {
       const lq = q.toLowerCase();
       const byTitle = dtos.filter((d) => d.title.toLowerCase().includes(lq));
@@ -33,7 +43,12 @@ export async function GET(req: NextRequest) {
       dtos = [...byTitle, ...byKeyword];
     }
 
-    return NextResponse.json({ items: dtos, total, unsent });
+    return NextResponse.json({
+      items: dtos,
+      total,
+      unsent,
+      sources: sources.map(toSourceDTO),
+    });
   } catch (err) {
     console.error("GET /api/news failed:", err);
     return NextResponse.json(

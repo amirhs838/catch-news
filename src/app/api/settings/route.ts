@@ -1,40 +1,26 @@
 import { NextRequest, NextResponse } from "next/server";
 import { dataStore } from "@/lib/data-store";
-import { ALL_SOURCES, SettingsDTO, SourceId } from "@/lib/types";
+import { SettingsDTO } from "@/lib/types";
 
 const MAX_KEYWORDS = 20;
 const MAX_KEYWORD_LENGTH = 60;
 
 function toSettingsDTO(s: {
   keywords: string;
-  sources: string;
   telegramToken: string | null;
   telegramChatId: string | null;
   autoSend: boolean;
 }): SettingsDTO {
   let keywords: string[] = [];
-  let sources: SourceId[] = [...ALL_SOURCES];
   try {
     const k = JSON.parse(s.keywords);
     if (Array.isArray(k)) keywords = k.filter((x) => typeof x === "string");
   } catch {
     keywords = [];
   }
-  try {
-    const src = JSON.parse(s.sources);
-    if (Array.isArray(src)) {
-      sources = src.filter(
-        (x): x is SourceId => typeof x === "string" && ALL_SOURCES.includes(x as SourceId),
-      );
-      if (sources.length === 0) sources = [...ALL_SOURCES];
-    }
-  } catch {
-    sources = [...ALL_SOURCES];
-  }
 
   return {
     keywords,
-    sources,
     telegramChatId: s.telegramChatId,
     hasToken: !!s.telegramToken,
     tokenHint: s.telegramToken ? `••••${s.telegramToken.slice(-4)}` : null,
@@ -59,7 +45,6 @@ export async function PUT(req: NextRequest) {
   try {
     const body = (await req.json()) as {
       keywords?: unknown;
-      sources?: unknown;
       telegramToken?: unknown;
       telegramChatId?: unknown;
       autoSend?: unknown;
@@ -67,7 +52,6 @@ export async function PUT(req: NextRequest) {
 
     const patch: {
       keywords?: string;
-      sources?: string;
       telegramToken?: string | null;
       telegramChatId?: string | null;
       autoSend?: boolean;
@@ -89,26 +73,6 @@ export async function PUT(req: NextRequest) {
         if (cleaned.length >= MAX_KEYWORDS) break;
       }
       patch.keywords = JSON.stringify(cleaned);
-    }
-
-    if (body.sources !== undefined) {
-      if (!Array.isArray(body.sources) || body.sources.length === 0) {
-        return NextResponse.json(
-          { error: "حداقل یک منبع خبری باید انتخاب شود" },
-          { status: 400 },
-        );
-      }
-      const sources = body.sources.filter(
-        (x): x is SourceId =>
-          typeof x === "string" && ALL_SOURCES.includes(x as SourceId),
-      );
-      if (sources.length === 0) {
-        return NextResponse.json(
-          { error: "منبع خبری نامعتبر است" },
-          { status: 400 },
-        );
-      }
-      patch.sources = JSON.stringify(sources);
     }
 
     // توکن: undefined یعنی بدون تغییر، رشته خالی یعنی حذف

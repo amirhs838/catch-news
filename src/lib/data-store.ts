@@ -8,24 +8,33 @@
 import type {
   DataBackend,
   NewNewsItemInput,
+  NewSourceInput,
   NewsItemRecord,
   SettingsRecord,
+  SourceKind,
+  SourceRecord,
 } from "@/lib/data-store-types";
+import { BUILTIN_SOURCES } from "@/lib/builtin-sources";
 
 const STATE_PREFIX = "state/";
 const MAX_NEWS_RECORDS = 500;
 const KEEP_STATE_FILES = 5;
+const MAX_CUSTOM_SOURCES = 20;
 
 export type {
   DataBackend,
   NewNewsItemInput,
+  NewSourceInput,
   NewsItemRecord,
   SettingsRecord,
+  SourceKind,
+  SourceRecord,
 };
 
 interface BlobState {
-  version: 1;
+  version: 2;
   settings: SettingsRecord;
+  sources: SourceRecord[];
   news: NewsItemRecord[];
 }
 
@@ -39,8 +48,54 @@ function defaultSettings(): SettingsRecord {
   };
 }
 
+/** ساخت رکورد منابع پیش‌فرض؛ فعال‌بودن هرکدام از تنظیمات قدیمی خوانده می‌شود */
+function seedBuiltinSources(settings: SettingsRecord): SourceRecord[] {
+  let enabledIds: string[] = [];
+  try {
+    const parsed = JSON.parse(settings.sources);
+    if (Array.isArray(parsed)) {
+      enabledIds = parsed.filter((x) => typeof x === "string");
+    }
+  } catch {
+    enabledIds = [];
+  }
+  const now = new Date();
+  return BUILTIN_SOURCES.map((b) => ({
+    id: b.id,
+    name: b.name,
+    url: b.url,
+    feedUrl: b.feedUrl,
+    kind: "builtin" as SourceKind,
+    enabled: enabledIds.length === 0 ? true : enabledIds.includes(b.id),
+    createdAt: now,
+  }));
+}
+
 function defaultState(): BlobState {
-  return { version: 1, settings: defaultSettings(), news: [] };
+  const settings = defaultSettings();
+  return {
+    version: 2,
+    settings,
+    sources: seedBuiltinSources(settings),
+    news: [],
+  };
+}
+
+function normalizeSourceRecord(raw: unknown): SourceRecord | null {
+  if (!raw || typeof raw !== "object") return null;
+  const r = raw as Partial<SourceRecord>;
+  if (!r.id || typeof r.id !== "string" || !r.name || typeof r.name !== "string") {
+    return null;
+  }
+  return {
+    id: r.id,
+    name: r.name,
+    url: typeof r.url === "string" ? r.url : "",
+    feedUrl: typeof r.feedUrl === "string" ? r.feedUrl : "",
+    kind: r.kind === "builtin" ? "builtin" : "custom",
+    enabled: r.enabled !== false,
+    createdAt: r.createdAt ? new Date(r.createdAt) : new Date(),
+  };
 }
 
 function normalizeState(raw: unknown): BlobState {
@@ -48,9 +103,24 @@ function normalizeState(raw: unknown): BlobState {
   const s = raw as Partial<BlobState>;
   const news = Array.isArray(s.news) ? s.news : [];
   const settings = { ...defaultSettings(), ...(s.settings ?? {}) };
+
+  // مهاجرت از نسخه‌های قدیمی (بدون sources): seed منابع پیش‌فرض
+  let sources = Array.isArray(s.sources)
+    ? (s.sources.map(normalizeSourceRecord).filter(Boolean) as SourceRecord[])
+    : [];
+  if (sources.length === 0) {
+    sources = seedBuiltinSources(settings);
+  } else {
+    // اطمینان از وجود منابع پیش‌فرض در state
+    for (const b of seedBuiltinSources(settings)) {
+      if (!sources.some((x) => x.id === b.id)) sources.push(b);
+    }
+  }
+
   return {
-    version: 1,
+    version: 2,
     settings,
+    sources,
     news: news.filter((n) => n && typeof n.guid === "string"),
   };
 }
@@ -134,10 +204,74 @@ function cloneRecord(r: NewsItemRecord): NewsItemRecord {
   };
 }
 
+function cloneSource(r: SourceRecord): SourceRecord {
+  return { ...r, createdAt: new Date(r.createdAt) };
+}
+
 const blobBackend: DataBackend = {
   async getSettings(): Promise<SettingsRecord> {
     const state = await readState();
     return { ...state.settings };
+  },
+
+  async listSources(): Promise<SourceRecord[]> {
+    const state = await readState();
+    return state.sources
+      .map(cloneSource)
+      .sort((a, b) => {
+        if (a.kind !== b.kind) return a.kind === "builtin" ? -1 : 1;
+        return a.createdAt.getTime() - b.createdAt.getTime();
+      });
+  },
+
+  async addSource(input: NewSourceInput): Promise<SourceRecord> {
+    return serialize(async () => {
+      const state = await readState();
+      if (state.sources.some((s) => s.id === input.id)) {
+        throw new Error("منبعی با این شناسه از قبل وجود دارد");
+      }
+      if (input.kind === "custom" && state.sources.filter((s) => s.kind === "custom").length >= MAX_CUSTOM_SOURCES) {
+        throw new Error(`حداکثر ${MAX_CUSTOM_SOURCES} منبع دلخواه می‌توانید اضافه کنید`);
+      }
+      const record: SourceRecord = {
+        id: input.id,
+        name: input.name,
+        url: input.url,
+        feedUrl: input.feedUrl,
+        kind: input.kind,
+        enabled: input.enabled ?? true,
+        createdAt: new Date(),
+      };
+      state.sources.push(record);
+      await writeState(state);
+      return cloneSource(record);
+    });
+  },
+
+  async updateSource(
+    id: string,
+    patch: Partial<Pick<SourceRecord, "enabled" | "feedUrl">>,
+  ): Promise<SourceRecord | null> {
+    return serialize(async () => {
+      const state = await readState();
+      const row = state.sources.find((s) => s.id === id);
+      if (!row) return null;
+      if (patch.enabled !== undefined) row.enabled = patch.enabled;
+      if (patch.feedUrl !== undefined) row.feedUrl = patch.feedUrl;
+      await writeState(state);
+      return cloneSource(row);
+    });
+  },
+
+  async deleteSource(id: string): Promise<boolean> {
+    return serialize(async () => {
+      const state = await readState();
+      const before = state.sources.length;
+      state.sources = state.sources.filter((s) => s.id !== id);
+      if (state.sources.length === before) return false;
+      await writeState(state);
+      return true;
+    });
   },
 
   async updateSettings(patch: Partial<SettingsRecord>): Promise<SettingsRecord> {
@@ -197,6 +331,7 @@ const blobBackend: DataBackend = {
           id: crypto.randomUUID(),
           guid: item.guid,
           source: item.source,
+          sourceName: item.sourceName,
           title: item.title,
           summary: item.summary,
           link: item.link,
@@ -273,6 +408,14 @@ export const dataStore = {
   getSettings: () => getBackend().then((b) => b.getSettings()),
   updateSettings: (patch: Partial<SettingsRecord>) =>
     getBackend().then((b) => b.updateSettings(patch)),
+  listSources: () => getBackend().then((b) => b.listSources()),
+  addSource: (input: NewSourceInput) =>
+    getBackend().then((b) => b.addSource(input)),
+  updateSource: (
+    id: string,
+    patch: Partial<Pick<SourceRecord, "enabled" | "feedUrl">>,
+  ) => getBackend().then((b) => b.updateSource(id, patch)),
+  deleteSource: (id: string) => getBackend().then((b) => b.deleteSource(id)),
   listNews: (
     opts?: { status?: "all" | "unsent" | "sent"; ids?: string[]; limit?: number },
   ) => getBackend().then((b) => b.listNews(opts)),

@@ -39,6 +39,7 @@ import {
   NewsItemDTO,
   SendResponse,
   SettingsDTO,
+  SourceDTO,
 } from "@/lib/types";
 
 const AUTO_CHECK_INTERVAL_MS = 180000; // هر ۳ دقیقه
@@ -56,6 +57,7 @@ export default function Home() {
   const [lastCheck, setLastCheck] = useState<Date | null>(null);
 
   const [items, setItems] = useState<NewsItemDTO[]>([]);
+  const [sources, setSources] = useState<SourceDTO[]>([]);
   const [totalCount, setTotalCount] = useState(0);
   const [unsentCount, setUnsentCount] = useState(0);
   const [listLoading, setListLoading] = useState(true);
@@ -67,6 +69,15 @@ export default function Home() {
     setMounted(true);
   }, []);
 
+  const applyNewsData = (
+    data: { items?: NewsItemDTO[]; total?: number; unsent?: number; sources?: SourceDTO[] },
+  ) => {
+    setItems(data.items ?? []);
+    setTotalCount(data.total ?? 0);
+    setUnsentCount(data.unsent ?? 0);
+    if (data.sources) setSources(data.sources);
+  };
+
   const loadNews = useCallback(
     async (filter: StatusFilter = statusFilter) => {
       try {
@@ -77,12 +88,11 @@ export default function Home() {
           items?: NewsItemDTO[];
           total?: number;
           unsent?: number;
+          sources?: SourceDTO[];
           error?: string;
         };
         if (!res.ok) throw new Error(data.error ?? "خطای نامشخص");
-        setItems(data.items ?? []);
-        setTotalCount(data.total ?? 0);
-        setUnsentCount(data.unsent ?? 0);
+        applyNewsData(data);
       } catch (err) {
         toast({
           variant: "destructive",
@@ -167,11 +177,10 @@ export default function Home() {
           items?: NewsItemDTO[];
           total?: number;
           unsent?: number;
+          sources?: SourceDTO[];
         };
         if (!active) return;
-        setItems(data.items ?? []);
-        setTotalCount(data.total ?? 0);
-        setUnsentCount(data.unsent ?? 0);
+        applyNewsData(data);
       } catch {
         /* در بارگذاری اولیه خطا را بی‌صدا رد می‌کنیم */
       } finally {
@@ -308,6 +317,11 @@ export default function Home() {
     // پس از ذخیره تنظیمات، پیشنهاد می‌کنیم یک بررسی انجام شود
   };
 
+  // بعد از افزودن/حذف/تغییر منبع‌ها، فهرست اخبار و فیلترها تازه می‌شود
+  const handleSourcesChanged = () => {
+    void loadNews();
+  };
+
   return (
     <div className="min-h-screen flex flex-col bg-background">
       {/* هدر */}
@@ -322,7 +336,7 @@ export default function Home() {
                 دیده‌بان خبر
               </h1>
               <p className="text-xs sm:text-sm text-muted-foreground truncate">
-                پایش خودکار اخبار ایسنا، ایرنا و شانا با ارسال به ربات تلگرام
+                پایش خودکار اخبار با کلیدواژه دلخواه و ارسال به ربات تلگرام
               </p>
             </div>
           </div>
@@ -440,7 +454,10 @@ export default function Home() {
 
         {/* تنظیمات و اخبار */}
         <div className="grid grid-cols-1 lg:grid-cols-[380px_1fr] gap-6 items-start">
-          <SettingsPanel onSaved={handleSettingsSaved} />
+          <SettingsPanel
+            onSaved={handleSettingsSaved}
+            onSourcesChanged={handleSourcesChanged}
+          />
           <NewsList
             items={items}
             loading={listLoading}
@@ -450,6 +467,7 @@ export default function Home() {
             totalCount={totalCount}
             sendingId={sendingId}
             onSendItem={handleSendItem}
+            sources={sources}
           />
         </div>
 
@@ -465,12 +483,16 @@ export default function Home() {
           <ol className="text-sm text-muted-foreground leading-7 list-decimal list-inside space-y-1">
             <li>کلمات کلیدی مورد نظر را اضافه و ذخیره کنید (مثلاً نفت، گاز، پتروشیمی).</li>
             <li>
+              سایت‌های خبری دلخواه خود را در بخش «سایت‌های خبری» اضافه کنید؛ ایسنا،
+              ایرنا و شانا به‌صورت پیش‌فرض فعال هستند.
+            </li>
+            <li>
               توکن ربات تلگرام را از @BotFather بگیرید و شناسه گفتگو را وارد کنید؛
               با «پیام آزمایشی» درستی اتصال را بررسی کنید.
             </li>
             <li>
-              با دکمه «بررسی اخبار جدید» یا فعال‌کردن بررسی خودکار، اخبار منطبق از
-              ایسنا، ایرنا و شانا جمع‌آوری و ذخیره می‌شود.
+              با دکمه «بررسی اخبار جدید» یا فعال‌کردن بررسی خودکار، اخبار منطبق
+              جمع‌آوری و ذخیره می‌شود؛ بررسی دوره‌ای سروری هم هر ۱۰ دقیقه اجرا می‌شود.
             </li>
             <li>
               با «ارسال خودکار» یا دکمه ارسال، اخبار به گفتگوی ربات تلگرام شما
@@ -484,7 +506,7 @@ export default function Home() {
       <footer className="mt-auto border-t bg-card/50">
         <div className="mx-auto max-w-7xl px-4 sm:px-6 py-4 flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground pb-[max(1rem,env(safe-area-inset-bottom))]">
           <span>دیده‌بان خبر — پایش هوشمند اخبار داخلی</span>
-          <span>منابع: ایسنا | ایرنا | شانا</span>
+          <span>ایسنا | ایرنا | شانا + سایت‌های دلخواه شما</span>
         </div>
       </footer>
     </div>
