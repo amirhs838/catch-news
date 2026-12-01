@@ -18,24 +18,50 @@ export async function GET() {
     }));
 
     let newestContent: unknown = null;
+    let newestUrl: string | null = null;
+    let directFetch: { status: number; bodyPreview: string } | null = null;
     if (listing.blobs.length > 0) {
-      const { get } = await import("@vercel/blob");
       const newest = listing.blobs[listing.blobs.length - 1];
-      const res = await get(newest.url, { access: "public" });
-      if (res?.body) {
-        const text = await new Response(res.body).text();
-        try {
-          const parsed = JSON.parse(text) as {
-            settings?: { keywords?: string; autoSend?: boolean };
-          };
-          newestContent = {
-            pathname: newest.pathname,
-            settings: parsed.settings,
-            newsCount: (parsed as { news?: unknown[] }).news?.length,
-          };
-        } catch {
-          newestContent = { raw: text.slice(0, 200) };
+      newestUrl = newest.url;
+
+      // تلاش مستقیم با fetch خام برای مقایسه با SDK
+      try {
+        const raw = await fetch(newest.url, { cache: "no-store" });
+        const rawText = await raw.text();
+        directFetch = { status: raw.status, bodyPreview: rawText.slice(0, 150) };
+      } catch (err) {
+        directFetch = {
+          status: -1,
+          bodyPreview: err instanceof Error ? err.message : String(err),
+        };
+      }
+
+      const { get } = await import("@vercel/blob");
+      try {
+        const res = await get(newest.url, { access: "public" });
+        if (res?.body) {
+          const text = await new Response(res.body).text();
+          try {
+            const parsed = JSON.parse(text) as {
+              settings?: { keywords?: string; autoSend?: boolean };
+            };
+            newestContent = {
+              via: "sdk",
+              pathname: newest.pathname,
+              settings: parsed.settings,
+              newsCount: (parsed as { news?: unknown[] }).news?.length,
+            };
+          } catch {
+            newestContent = { via: "sdk", raw: text.slice(0, 200) };
+          }
+        } else {
+          newestContent = { via: "sdk", null: true };
         }
+      } catch (err) {
+        newestContent = {
+          via: "sdk",
+          error: err instanceof Error ? `${err.name}: ${err.message}` : String(err),
+        };
       }
     }
 
@@ -43,6 +69,8 @@ export async function GET() {
       backend: "blob",
       count: listing.blobs.length,
       pathnames,
+      newestUrl,
+      directFetch,
       newestContent,
     });
   } catch (err) {
