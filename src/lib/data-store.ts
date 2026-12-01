@@ -12,8 +12,9 @@ import type {
   SettingsRecord,
 } from "@/lib/data-store-types";
 
-const STATE_PATH = "catch-news-state.json";
+const STATE_PREFIX = "state/";
 const MAX_NEWS_RECORDS = 500;
+const KEEP_STATE_FILES = 5;
 
 export type {
   DataBackend,
@@ -67,28 +68,58 @@ function serialize<T>(fn: () => Promise<T>): Promise<T> {
   return run;
 }
 
+/**
+ * فایل‌های وضعیت نسخه‌دار هستند (نام زمانی) چون بازنویسی فایل هم‌نام روی
+ * Vercel Blob به‌خاطر کش CDN قابل اعتماد نیست. جدیدترین فایل بر اساس ترتیب
+ * الفباییِ نام (که زمان صفر-پرشده است) خوانده می‌شود.
+ */
 async function readState(): Promise<BlobState> {
   try {
-    const { get } = await import("@vercel/blob");
-    const res = await get(STATE_PATH, {});
+    const { list, get } = await import("@vercel/blob");
+    const listing = await list({ prefix: STATE_PREFIX, limit: 1000 });
+    const blobs = listing.blobs;
+    if (blobs.length === 0) return defaultState();
+    const newest = blobs[blobs.length - 1];
+    const res = await get(newest.url, {});
     if (!res || !res.body) return defaultState();
     const text = await new Response(res.body).text();
     if (!text.trim()) return defaultState();
     return normalizeState(JSON.parse(text));
   } catch (err) {
-    // فایل هنوز ساخته نشده یا خواندن ممکن نشد
+    // هنوز فایل وضعیتی ساخته نشده یا خواندن ممکن نشد
     console.error("blob readState failed, using default:", err);
     return defaultState();
   }
 }
 
 async function writeState(state: BlobState): Promise<void> {
-  const { put } = await import("@vercel/blob");
-  await put(STATE_PATH, JSON.stringify(state), {
+  const { put, list, del } = await import("@vercel/blob");
+
+  // نام با زمان صفر-پرشده تا ترتیب الفبایی == ترتیب زمانی
+  const ts = new Date()
+    .toISOString()
+    .replace(/[-:]/g, "")
+    .replace(".", "");
+  const name = `${STATE_PREFIX}${ts}-${crypto.randomUUID().slice(0, 8)}.json`;
+
+  await put(name, JSON.stringify(state), {
     access: "public",
-    addRandomSuffix: false,
     contentType: "application/json",
   });
+
+  // پاک کردن نسخه‌های قدیمی برای کنترل حجم استور
+  try {
+    const listing = await list({ prefix: STATE_PREFIX, limit: 1000 });
+    const blobs = listing.blobs;
+    if (blobs.length > KEEP_STATE_FILES) {
+      const toDelete = blobs
+        .slice(0, blobs.length - KEEP_STATE_FILES)
+        .map((b) => b.url);
+      if (toDelete.length > 0) await del(toDelete);
+    }
+  } catch (err) {
+    console.error("blob cleanup failed:", err);
+  }
 }
 
 function cloneRecord(r: NewsItemRecord): NewsItemRecord {
