@@ -1,0 +1,19 @@
+name: Poll news to Telegram
+
+# هر ۱۰ دقیقه سرور را فراخوانی می‌کند تا اخبار جدید با کلمات کلیدی
+# دریافت، ذخیره و در صورت فعال بودن ارسال خودکار، به تلگرام ارسال شود.
+on:
+  schedule:
+    - cron: "*/10 * * * *"
+  workflow_dispatch: {}
+
+jobs:
+  poll:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Trigger server-side poll
+        run: |
+          curl -fsS --max-time 90 \
+            -H "Authorization: Bearer ${{ secrets.CRON_SECRET }}" \
+            -X POST "${{ secrets.APP_URL }}/api/cron/poll" \
+            | head -c 2000

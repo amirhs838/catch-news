@@ -1,0 +1,45 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+// تنظیمات تک‌کاربره اپلیکیشن (رکورد singleton)
+model Settings {
+  id             String   @id @default("singleton")
+  // آرایه JSON از کلمات کلیدی
+  keywords       String   @default("[]")
+  // آرایه JSON از منابع فعال: isna, irna, shana
+  sources        String   @default("[\"isna\",\"irna\",\"shana\"]")
+  telegramToken  String?
+  telegramChatId String?
+  // ارسال خودکار اخبار جدید به تلگرام بعد از هر بررسی
+  autoSend       Boolean  @default(true)
+  updatedAt      DateTime @updatedAt
+}
+
+// هر خبر منطبق با کلمات کلیدی
+model NewsItem {
+  id          String    @id @default(cuid())
+  // شناسه یکتای خبر (نوع+شناسه مقاله) برای جلوگیری از ثبت تکراری
+  guid        String    @unique
+  source      String // isna | irna | shana
+  title       String
+  summary     String?
+  link        String
+  imageUrl    String?
+  category    String?
+  publishedAt DateTime?
+  // کلیدواژه‌های منطبق، جدا شده با کاما
+  keywords    String    @default("")
+  sent        Boolean   @default(false)
+  sentAt      DateTime?
+  createdAt   DateTime  @default(now())
+
+  @@index([source])
+  @@index([sent])
+  @@index([publishedAt])
+}
