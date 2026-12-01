@@ -80,7 +80,7 @@ async function readState(): Promise<BlobState> {
     const blobs = listing.blobs;
     if (blobs.length === 0) return defaultState();
     const newest = blobs[blobs.length - 1];
-    const res = await get(newest.url, {});
+    const res = await get(newest.url, { access: "public" });
     if (!res || !res.body) return defaultState();
     const text = await new Response(res.body).text();
     if (!text.trim()) return defaultState();

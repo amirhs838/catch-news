@@ -21,7 +21,7 @@ export async function GET() {
     if (listing.blobs.length > 0) {
       const { get } = await import("@vercel/blob");
       const newest = listing.blobs[listing.blobs.length - 1];
-      const res = await get(newest.url, {});
+      const res = await get(newest.url, { access: "public" });
       if (res?.body) {
         const text = await new Response(res.body).text();
         try {
